@@ -2,11 +2,9 @@
   <img src="assets/icon.png" width="96" alt="Pytrolio icon">
 </p>
 
----
-
 <h1 align="center">Rusty Clicker </h1>
 
-<p align="center"> A cross-platform mouse auto clicker written in Rust</p>
+<p align="center"> A cross-platform mouse auto clicker</p>
 
 ---
 
@@ -19,7 +17,11 @@ The target folder for the release build: `target/release/rustyclicker`
 # Configuration
 
 - Profiles are stored in `<config dir>/rustyclicker/config.json`
-  (Windows: %APPDATA%, macOS: ~/Library/Application Support, Linux: ~/.config).
+
+  - Windows: %APPDATA%  -->   `%APPDATA%\rustyclicker\config.json`
+  - macOS: ~/Library/Application Support  -->  `~/Library/Application Support/rustyclicker/config.json`
+  - Linux: ~/.config  -->  `~/.config/rustyclicker/config.json`
+ 
 - Last saved/selected profile is restored on start.
 - Global start/stop hotkey (default F6) configurable via "Hotkey setting".
 
