@@ -34,6 +34,5 @@ The target folder for the release build: `target/release/rustyclicker`
 # Screenshots
 
 <p align="center">
-  <img src="docs/app1.png" width="48%" alt="Rusty Clicker window">
   <img src="docs/app2.png" width="48%" alt="Rusty Clicker on the desktop">
 </p>
