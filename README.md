@@ -23,13 +23,17 @@ The target folder for the release build: `target/release/rustyclicker`
   - Linux: ~/.config  -->  `~/.config/rustyclicker/config.json`
  
 - Last saved/selected profile is restored on start.
-- Global start/stop hotkey (default F6) configurable via "Hotkey setting".
+- Global start/stop hotkey (default F6) configurable via the "Hotkey: F6" button.
+- Theme (Auto / Light / Dark) is switched with the button in the bottom-right corner.
 
 # Platform notes
 - **Windows:** a game running as administrator ignores clicks and hotkeys from non-admin programs (UIPI). Use the "Restart as admin" button in that case.
 - **Linux:** needs X11 (or XWayland apps). Pure Wayland blocks global hotkeys and synthetic clicks.
 - **macOS:** grant Accessibility permission on first run.
 
-# Screenshot
+# Screenshots
 
-![App](.\docs\app2.png)
+<p align="center">
+  <img src="docs/app1.png" width="48%" alt="Rusty Clicker window">
+  <img src="docs/app2.png" width="48%" alt="Rusty Clicker on the desktop">
+</p>
