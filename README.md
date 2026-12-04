@@ -24,9 +24,10 @@ The target folder for the release build: `target/release/rustyclicker`
 - Global start/stop hotkey (default F6) configurable via "Hotkey setting".
 
 # Platform notes
+- **Windows:** a game running as administrator ignores clicks and hotkeys from non-admin programs (UIPI). Use the "Restart as admin" button in that case.
 - **Linux:** needs X11 (or XWayland apps). Pure Wayland blocks global hotkeys and synthetic clicks.
 - **macOS:** grant Accessibility permission on first run.
 
 # Screenshot
 
-![App](.\docs\app.png)
+![App](.\docs\app2.png)

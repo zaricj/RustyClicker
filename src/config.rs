@@ -20,6 +20,25 @@ pub enum ClickType {
     Double,
 }
 
+/// Color theme. `System` follows the OS light/dark setting.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize, Default)]
+pub enum ThemeChoice {
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemeChoice {
+    pub fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+}
+
 /// One clicker configuration (what a profile stores).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -104,6 +123,7 @@ pub const DEFAULT_PROFILE: &str = "Default";
 pub struct Config {
     pub last_profile: String,
     pub hotkey: Hotkey,
+    pub theme: ThemeChoice,
     pub profiles: BTreeMap<String, Settings>,
     /// Top-left of the window (logical points) when the app was last closed.
     pub window_pos: Option<[f32; 2]>,
@@ -116,6 +136,7 @@ impl Default for Config {
         Self {
             last_profile: DEFAULT_PROFILE.to_owned(),
             hotkey: Hotkey::default(),
+            theme: ThemeChoice::default(),
             profiles,
             window_pos: None,
         }

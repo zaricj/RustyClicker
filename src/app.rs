@@ -1,15 +1,15 @@
 //! GUI. egui is reactive: it only repaints on input or explicit request, so idle CPU is ~0.
 
 use crate::clicker::{new_enigo, Clicker};
-use crate::config::{ClickType, Config, Hotkey, MouseButton, Settings};
-use eframe::egui::{self, Button, ComboBox, DragValue, RichText, TextEdit};
+use crate::config::{ClickType, Config, Hotkey, MouseButton, Settings, ThemeChoice};
+use crate::hotkey::{self, Hotkeys};
+use crate::style::{self, section};
+use eframe::egui::{self, Align, Button, ComboBox, DragValue, Layout, RichText, TextEdit};
 use enigo::{Enigo, Mouse};
-use global_hotkey::hotkey::{Code, HotKey, Modifiers};
-use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 const PICK_SECONDS: u64 = 3;
+pub const WINDOW_WIDTH: f32 = 520.0;
 
 enum NameDialog {
     SaveAs(String),
@@ -21,9 +21,8 @@ pub struct App {
     profile: String,      // selected profile name
     cur: Settings,        // working copy shown in the UI
     clicker: Clicker,
-    hk_mgr: Option<GlobalHotKeyManager>,
-    hk_active: Option<HotKey>,
-    hk_rx: mpsc::Receiver<()>,
+    hotkeys: Option<Hotkeys>,
+    elevated: bool,
     name_dialog: Option<NameDialog>,
     hotkey_dialog: Option<Hotkey>,
     picking: Option<Instant>,
@@ -37,27 +36,24 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let cfg = Config::load();
+        style::install(&cc.egui_ctx);
+        style::apply_theme(&cc.egui_ctx, cfg.theme);
         let profile = cfg.last_profile.clone();
         let cur = cfg.profiles.get(&profile).cloned().unwrap_or_default();
 
-        // Hotkey events arrive on another thread; forward + wake the UI.
-        let (tx, hk_rx) = mpsc::channel();
-        let ctx = cc.egui_ctx.clone();
-        GlobalHotKeyEvent::set_event_handler(Some(move |e: GlobalHotKeyEvent| {
-            if e.state == HotKeyState::Pressed {
-                let _ = tx.send(());
-                ctx.request_repaint();
-            }
-        }));
+        let clicker = Clicker::new(cur.clone(), cc.egui_ctx.clone());
+        // The hotkey toggles the clicker directly from its own thread, so it
+        // works even when the GUI isn't getting frames (e.g. behind a game).
+        let hk_clicker = clicker.clone();
+        let hotkeys = Hotkeys::new(move || hk_clicker.toggle());
 
         let mut app = Self {
             cfg,
             profile,
             cur,
-            clicker: Clicker::new(),
-            hk_mgr: None,
-            hk_active: None,
-            hk_rx,
+            clicker,
+            hotkeys: None,
+            elevated: hotkey::is_elevated(),
             name_dialog: None,
             hotkey_dialog: None,
             picking: None,
@@ -67,10 +63,10 @@ impl App {
             trim_at: Some(Instant::now() + Duration::from_secs(2)),
             was_minimized: false,
         };
-        match GlobalHotKeyManager::new() {
-            Ok(m) => {
-                app.hk_mgr = Some(m);
-                if let Err(e) = app.register_hotkey(app.cfg.hotkey) {
+        match hotkeys {
+            Ok(h) => {
+                app.hotkeys = Some(h);
+                if let Err(e) = app.register_hotkey(Some(app.cfg.hotkey)) {
                     app.status = e;
                 }
             }
@@ -79,19 +75,24 @@ impl App {
         app
     }
 
-    fn register_hotkey(&mut self, hk: Hotkey) -> Result<(), String> {
-        let mgr = self.hk_mgr.as_ref().ok_or("Global hotkey unavailable")?;
-        let mut mods = Modifiers::empty();
-        mods.set(Modifiers::CONTROL, hk.ctrl);
-        mods.set(Modifiers::SHIFT, hk.shift);
-        mods.set(Modifiers::ALT, hk.alt);
-        let new = HotKey::new((!mods.is_empty()).then_some(mods), fkey_code(hk.fkey));
-        if let Some(old) = self.hk_active.take() {
-            let _ = mgr.unregister(old);
+    fn register_hotkey(&mut self, hk: Option<Hotkey>) -> Result<(), String> {
+        self.hotkeys.as_ref().ok_or("Global hotkey unavailable")?.set(hk)
+    }
+
+    /// Restart elevated so clicks and the hotkey reach games running as admin.
+    fn restart_as_admin(&mut self, ctx: &egui::Context) {
+        self.clicker.stop();
+        // Free the hotkey first so the new instance can register it.
+        let _ = self.register_hotkey(None);
+        match hotkey::relaunch_elevated() {
+            Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(e) => {
+                self.status = e;
+                if let Err(e) = self.register_hotkey(Some(self.cfg.hotkey)) {
+                    self.status = e;
+                }
+            }
         }
-        mgr.register(new).map_err(|e| format!("Couldn't register {hk}: {e}"))?;
-        self.hk_active = Some(new);
-        Ok(())
     }
 
     fn persist(&mut self, ok_msg: &str) {
@@ -105,13 +106,9 @@ impl App {
         self.cfg.profiles.get(&self.profile) != Some(&self.cur)
     }
 
-    fn toggle(&mut self, ctx: &egui::Context) {
-        if self.clicker.is_running() {
-            self.clicker.stop();
-        } else {
-            self.picking = None;
-            self.clicker.start(&self.cur, ctx.clone());
-        }
+    fn toggle(&mut self) {
+        self.clicker.set_settings(&self.cur);
+        self.clicker.toggle();
     }
 
     fn select_profile(&mut self, name: String) {
@@ -190,12 +187,12 @@ impl App {
             if ui.add_enabled(can_delete, Button::new("Delete")).clicked() {
                 self.cfg.profiles.remove(&self.profile);
                 let first = self.cfg.profiles.keys().next().cloned().unwrap_or_default();
-                let deleted = std::mem::replace(&mut self.profile, String::new());
+                let deleted = std::mem::take(&mut self.profile);
                 self.select_profile(first);
                 self.status = format!("Deleted \"{deleted}\"");
             }
             if dirty {
-                ui.label(RichText::new("●").color(egui::Color32::from_rgb(230, 150, 30)))
+                ui.label(RichText::new("●").color(style::AMBER))
                     .on_hover_text("Unsaved changes");
             }
         });
@@ -214,6 +211,12 @@ impl App {
                 ui.label("secs");
                 num(ui, &mut s.millis, 999);
                 ui.label("ms");
+                let ms = s.interval().as_secs_f64() * 1000.0;
+                if ms < 1000.0 {
+                    let per_tick = if s.click_type == ClickType::Double { 2.0 } else { 1.0 };
+                    ui.label(RichText::new(format!("≈ {:.0}/s", per_tick * 1000.0 / ms)).weak())
+                        .on_hover_text("Clicks per second");
+                }
             });
         });
 
@@ -268,7 +271,7 @@ impl App {
                     None => "Pick location".to_owned(),
                 };
                 if ui
-                    .add_sized([110.0, 22.0], Button::new(label))
+                    .add_sized([124.0, 24.0], Button::new(label))
                     .on_hover_text(format!("Captures the cursor position after {PICK_SECONDS} s"))
                     .clicked()
                 {
@@ -339,13 +342,13 @@ impl App {
         if apply {
             let new = *hk;
             let old = self.cfg.hotkey;
-            match self.register_hotkey(new) {
+            match self.register_hotkey(Some(new)) {
                 Ok(()) => {
                     self.cfg.hotkey = new;
                     self.persist(&format!("Hotkey set to {new}"));
                 }
                 Err(e) => {
-                    let _ = self.register_hotkey(old);
+                    let _ = self.register_hotkey(Some(old));
                     self.status = e;
                 }
             }
@@ -359,12 +362,17 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Runs even while minimized, so the hotkey always works.
-        let presses = self.hk_rx.try_iter().count();
-        if presses % 2 == 1 {
-            self.toggle(ctx);
+        // The hotkey itself is handled off this thread (see hotkey.rs); here we
+        // only reflect what the clicker is doing.
+        if self.clicker.is_running() {
+            self.picking = None;
+            ctx.request_repaint_after(Duration::from_millis(200)); // live click count
+        }
+        if let Some(e) = self.clicker.take_error() {
+            self.status = e;
         }
         self.update_picking(ctx);
+        self.clicker.set_settings(&self.cur);
 
         // Track position; skip while minimized (Windows reports ~-32000 then).
         let minimized = ctx.input(|i| {
@@ -410,67 +418,127 @@ impl eframe::App for App {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.add_enabled_ui(!running && self.hotkey_dialog.is_none(), |ui| {
                 self.profile_bar(ui);
-                ui.add_space(4.0);
+                ui.add_space(2.0);
                 self.settings_ui(ui);
             });
 
-            ui.add_space(6.0);
-            let big = [ui.available_width() / 2.0 - 4.0, 40.0];
+            ui.add_space(4.0);
+            let w = ui.available_width();
+            // One big Start/Stop toggle.
+            let (text, fill) = if running {
+                (format!("■  Stop   ({hk})"), style::RED)
+            } else {
+                (format!("▶  Start   ({hk})"), style::GREEN)
+            };
+            let big = Button::new(RichText::new(text).size(16.0).strong().color(egui::Color32::WHITE))
+                .fill(fill)
+                .corner_radius(8)
+                .min_size(egui::vec2(w, 42.0));
+            if ui.add(big).clicked() {
+                self.toggle();
+            }
+            let half = egui::vec2((w - ui.spacing().item_spacing.x) / 2.0, 30.0);
             ui.horizontal(|ui| {
-                if ui.add_enabled(!running, Button::new(format!("Start ({hk})")).min_size(big.into())).clicked()
-                    || ui.add_enabled(running, Button::new(format!("Stop ({hk})")).min_size(big.into())).clicked()
+                if ui
+                    .add_enabled(!running, Button::new(format!("Hotkey: {hk}")).min_size(half))
+                    .on_hover_text("Change the start/stop hotkey")
+                    .clicked()
                 {
-                    self.toggle(&ctx);
-                }
-            });
-            ui.horizontal(|ui| {
-                if ui.add_enabled(!running, Button::new("Hotkey setting").min_size(big.into())).clicked() {
                     self.hotkey_dialog = Some(self.cfg.hotkey);
                 }
-                ui.add_enabled(false, Button::new("Record & Playback").min_size(big.into()))
+                ui.add_enabled(false, Button::new("Record & Playback").min_size(half))
                     .on_disabled_hover_text("Not implemented yet");
             });
 
-            if !self.status.is_empty() {
-                ui.add_space(4.0);
-                ui.label(RichText::new(&self.status).small().weak());
+            ui.add_space(2.0);
+            ui.separator();
+            self.status_bar(ui, &ctx, running);
+
+            // Size the window to its content, so nothing is ever clipped
+            // (font metrics differ between systems and DPI settings).
+            let needed = ui.min_rect().bottom() + 8.0;
+            let current = ctx.input(|i| i.viewport().inner_rect.map(|r| r.height()));
+            if current.is_some_and(|h| (h - needed).abs() > 1.0) {
+                let size = egui::vec2(WINDOW_WIDTH, needed);
+                ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(size));
+                ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
             }
         });
 
         self.hotkey_modal(&ctx);
+        self.clicker.set_settings(&self.cur);
+    }
+}
+
+impl App {
+    /// Bottom line: run state + click count, last message, theme and admin buttons.
+    fn status_bar(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, running: bool) {
+        let row = egui::vec2(ui.available_width(), 28.0);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            let (icon, name) = match self.cfg.theme {
+                ThemeChoice::System => ("◐", "Auto"),
+                ThemeChoice::Light => ("☀", "Light"),
+                ThemeChoice::Dark => ("☾", "Dark"),
+            };
+            if ui
+                .add(Button::new(format!("{icon}  {name}")).min_size(egui::vec2(88.0, 26.0)))
+                .on_hover_text("Theme (click to switch: Auto → Light → Dark)")
+                .clicked()
+            {
+                self.cfg.theme = self.cfg.theme.next();
+                style::apply_theme(ctx, self.cfg.theme);
+                self.persist("");
+            }
+            if !self.elevated {
+                let r = ui
+                    .add_enabled(!running, Button::new("Restart as admin").min_size(egui::vec2(0.0, 26.0)))
+                    .on_hover_text(
+                        "Games running as administrator ignore clicks and hotkeys \
+                         from non-admin programs. Restart with admin rights to fix that.",
+                    );
+                if r.clicked() {
+                    self.restart_as_admin(ctx);
+                }
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                let clicks = self.clicker.clicks();
+                let (dot, state) = if running {
+                    (style::GREEN, format!("Running · {}", count(clicks)))
+                } else if clicks > 0 {
+                    (ui.visuals().weak_text_color(), format!("Stopped · {}", count(clicks)))
+                } else {
+                    (ui.visuals().weak_text_color(), "Ready".to_owned())
+                };
+                ui.label(RichText::new("●").color(dot));
+                ui.label(state);
+                if !self.status.is_empty() {
+                    ui.label(RichText::new("—").weak());
+                    // One line only: long messages are cut with "…" (full text on hover).
+                    ui.add(egui::Label::new(RichText::new(&self.status).weak()).truncate());
+                }
+            });
+        });
     }
 }
 
 // ---------- helpers ----------
 
-fn section(ui: &mut egui::Ui, title: &str, add: impl FnOnce(&mut egui::Ui)) {
-    ui.group(|ui| {
-        ui.set_width(ui.available_width());
-        ui.label(RichText::new(title).strong());
-        ui.add_space(2.0);
-        add(ui);
-    });
+/// "1 click" / "1,234 clicks".
+fn count(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    format!("{out} click{}", if n == 1 { "" } else { "s" })
 }
 
 fn num(ui: &mut egui::Ui, v: &mut u32, max: u32) {
-    ui.add_sized([56.0, 20.0], DragValue::new(v).range(0..=max).speed(0.2));
-}
-
-fn fkey_code(n: u8) -> Code {
-    match n {
-        1 => Code::F1,
-        2 => Code::F2,
-        3 => Code::F3,
-        4 => Code::F4,
-        5 => Code::F5,
-        7 => Code::F7,
-        8 => Code::F8,
-        9 => Code::F9,
-        10 => Code::F10,
-        11 => Code::F11,
-        12 => Code::F12,
-        _ => Code::F6,
-    }
+    ui.add_sized([60.0, 24.0], DragValue::new(v).range(0..=max).speed(0.2));
 }
 
 /// Ask Windows to page out memory the process isn't actively using. Pages that

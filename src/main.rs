@@ -3,6 +3,8 @@
 mod app;
 mod clicker;
 mod config;
+mod hotkey;
+mod style;
 
 use eframe::egui;
 
@@ -14,9 +16,11 @@ fn main() -> eframe::Result {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Rusty Clicker")
         .with_icon(icon)
-        .with_inner_size([470.0, 350.0])
-        .with_min_inner_size([470.0, 350.0])
-        .with_resizable(false);
+        // Height is a first guess; the app fits it to the content on the first frame.
+        .with_inner_size([app::WINDOW_WIDTH, 380.0])
+        .with_min_inner_size([app::WINDOW_WIDTH, 200.0])
+        .with_resizable(false)
+        .with_maximize_button(false);
     // Restore last window position (saved by App::on_exit).
     if let Some(pos) = config::Config::load().window_pos {
         viewport = viewport.with_position(pos);
